@@ -31,10 +31,17 @@ moved or spent.
 
 ### Contract address
 
-Not deployed yet. After deployment, fill in:
+**DEPLOYED 2026-11-18 ~19:03 WIB (block 134308312), BNB Chain (chain ID 56):**
 
-- Contract address: `<to be deployed>`
-- Network: BNB Chain (chain ID 56)
+- Contract address: `0xd66212454040CD9223E9C4079A40bfe30A531601`
+- Deploy tx: `0xb00d894cfbece4c9e4d16fdb458c67b9ecaa4b8cd575c54677ab12b4452add59`
+- Deployer: agent wallet `0x19e647f0E041f8Cc13c20beb091449cBF01a8237` (wahyuni.ai)
+  via the Arachnid deterministic deployment proxy
+  `0x4e59b44847b379578588920ca78fbf26c0b4956c` (CREATE2, salt 0).
+- Gas used: 570,581 (~0.0000417 BNB at 0.073 gwei). Agent wallet BNB after
+  deploy: ~0.000681.
+- BscScan: https://bscscan.com/address/0xd66212454040CD9223E9C4079A40bfe30A531601
+- `agentID()` on-chain verified: `0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F`.
 
 ## Tests
 
