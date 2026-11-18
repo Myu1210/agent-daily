@@ -1,0 +1,4 @@
+out/
+cache/
+scripts/node_modules/
+.DS_Store

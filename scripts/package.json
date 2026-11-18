@@ -1,0 +1,1 @@
+{"dependencies":{"ethers":"^5.8.0"},"description":"Dry-run deployment script for Agent Daily (ethers dependency for the dry-run script only)","name":"agent-daily-deploy","private":true,"type":"module","version":"1.0.0"}

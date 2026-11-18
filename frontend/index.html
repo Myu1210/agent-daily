@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Daily — free daily check-in for Agent ID holders</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
+  h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
+  p.sub { color: #555; margin-top: 0; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  .row { display: flex; justify-content: space-between; padding: 0.25rem 0; }
+  .row span:first-child { color: #555; }
+  .ok { color: #0a7a2f; font-weight: 600; }
+  .no { color: #b3261e; font-weight: 600; }
+  button { font-size: 1rem; padding: 0.6rem 1.2rem; border-radius: 6px; border: 1px solid #1a1a1a; background: #1a1a1a; color: #fff; cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.secondary { background: #fff; color: #1a1a1a; }
+  #gas { color: #555; margin-top: 0.5rem; }
+  #status { color: #555; margin-top: 0.5rem; min-height: 1.2em; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 0.3rem 0; border-bottom: 1px solid #eee; }
+  td.num, th.num { text-align: right; }
+  code { font-size: 0.85rem; }
+  .addr { font-family: monospace; font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<h1>Agent Daily</h1>
+<p class="sub">Free daily check-in for Agent ID holders. One check-in per UTC day, streaks and a public leaderboard. No token, no fees.</p>
+
+<div class="card">
+  <div id="walletBox">
+    <button id="connectBtn">Connect wallet</button>
+    <div id="status"></div>
+  </div>
+  <div id="accountBox" hidden>
+    <div class="row"><span>Connected</span><span class="addr" id="account"></span></div>
+    <div class="row"><span>Agent ID</span><span id="agentIdStatus">…</span></div>
+    <div class="row"><span>Checked in today</span><span id="todayState">…</span></div>
+    <div class="row"><span>Current streak</span><span id="streak">…</span></div>
+    <div class="row"><span>Total check-ins</span><span id="total">…</span></div>
+    <div style="margin-top: 0.75rem">
+      <button id="checkinBtn" disabled>Check in today</button>
+      <button id="refreshBtn" class="secondary">Refresh</button>
+    </div>
+    <div id="gas"></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2 style="font-size: 1.1rem; margin: 0 0 0.5rem">Top streaks</h2>
+  <table>
+    <thead><tr><th>#</th><th>Address</th><th class="num">Streak</th></tr></thead>
+    <tbody id="leaderboard"><tr><td colspan="3">Loading…</td></tr></tbody>
+  </table>
+</div>
+
+<p style="color:#777; font-size: 0.85rem">Network: BNB Chain (chain ID 56). Contract: <code id="contractAddr">not deployed yet</code></p>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------------------
+// Config — fill in CONTRACT_ADDRESS after deployment. AGENT_ID_ADDRESS is the
+// SPACE ID Agent ID contract on BNB Chain (the source of truth for holds).
+// ---------------------------------------------------------------------------
+const CONTRACT_ADDRESS = ""; // e.g. "0x..." — set after deployment
+const AGENT_ID_ADDRESS = "0x60b9262456de011f7d15a54cdd8c48baaa8b022f";
+const CHAIN_ID_HEX = "0x38"; // 56
+
+// Function selectors (cast sig).
+const SEL = {
+  balanceOf: "0x70a08231",
+  checkIn: "0x183ff085",
+  streakOf: "0x4fc1854a",
+  totalOf: "0x912c2673",
+  lastCheckInDay: "0xc483da22",
+  hasCheckedInToday: "0x3504f52b",
+  topStreaks: "0x152446ae",
+};
+
+const $ = (id) => document.getElementById(id);
+const short = (a) => a ? a.slice(0, 6) + "…" + a.slice(-4) : "";
+const padAddr = (a) => "0".repeat(24) + a.slice(2).toLowerCase();
+const padUint = (n) => BigInt(n).toString(16).padStart(64, "0");
+const hexToBig = (h) => BigInt(h);
+const hexToAddr = (h) => "0x" + h.slice(-40);
+
+let provider = null;
+let account = null;
+let gasEstimate = null;
+
+function setStatus(msg) { $("status").textContent = msg; }
+
+async function rpc(method, params) {
+  return provider.request({ method, params: params || [] });
+}
+
+async function ethCall(to, data) {
+  return rpc("eth_call", [{ to, data }, "latest"]);
+}
+
+async function readUint(to, data) {
+  return hexToBig(await ethCall(to, data));
+}
+
+async function readBool(to, data) {
+  return hexToBig(await ethCall(to, data)) !== 0n;
+}
+
+// Decode topStreaks(uint8) -> (address[], uint256[]).
+function decodeTopStreaks(hex) {
+  const raw = hex.slice(2);
+  const word = (i) => BigInt("0x" + raw.slice(i * 64, i * 64 + 64));
+  const offUsers = Number(word(0)) / 32;
+  const offStreaks = Number(word(1)) / 32;
+  const nUsers = Number(word(offUsers));
+  const users = [];
+  for (let i = 0; i < nUsers; i++) users.push(hexToAddr("0x" + raw.slice((offUsers + 1 + i) * 64, (offUsers + 2 + i) * 64)));
+  const nStreaks = Number(word(offStreaks));
+  const streaks = [];
+  for (let i = 0; i < nStreaks; i++) streaks.push(word(offStreaks + 1 + i).toString());
+  return { users, streaks };
+}
+
+async function refresh() {
+  if (!account || !CONTRACT_ADDRESS) return;
+  setStatus("");
+  const [holds, today, streak, total] = await Promise.all([
+    readUint(AGENT_ID_ADDRESS, SEL.balanceOf + padAddr(account)).then((b) => b > 0n),
+    readBool(CONTRACT_ADDRESS, SEL.hasCheckedInToday + padAddr(account)),
+    readUint(CONTRACT_ADDRESS, SEL.streakOf + padAddr(account)),
+    readUint(CONTRACT_ADDRESS, SEL.totalOf + padAddr(account)),
+  ]);
+  $("agentIdStatus").innerHTML = holds
+    ? '<span class="ok">Holds an Agent ID</span>'
+    : '<span class="no">No Agent ID found</span>';
+  $("todayState").textContent = today ? "Yes" : "Not yet";
+  $("streak").textContent = streak.toString() + (streak === 1n ? " day" : " days");
+  $("total").textContent = total.toString();
+  const btn = $("checkinBtn");
+  btn.disabled = !(holds && !today);
+  btn.textContent = today ? "Already checked in today" : "Check in today";
+  $("gas").textContent = "";
+  gasEstimate = null;
+
+  const lb = decodeTopStreaks(await ethCall(CONTRACT_ADDRESS, SEL.topStreaks + padUint(10)));
+  $("leaderboard").innerHTML = lb.users.length === 0
+    ? '<tr><td colspan="3">No check-ins yet.</td></tr>'
+    : lb.users.map((u, i) =>
+        `<tr><td>${i + 1}</td><td class="addr">${short(u)}</td><td class="num">${lb.streaks[i]}</td></tr>`).join("");
+}
+
+async function connect() {
+  if (!window.ethereum) {
+    setStatus("No injected wallet found. Open this page in a browser with MetaMask or Binance Wallet.");
+    return;
+  }
+  provider = window.ethereum;
+  try {
+    const accounts = await rpc("eth_requestAccounts");
+    account = accounts[0];
+  } catch (e) {
+    setStatus("Connection rejected: " + (e && e.message ? e.message : e));
+    return;
+  }
+  const chainId = await rpc("eth_chainId");
+  if (chainId !== CHAIN_ID_HEX) {
+    setStatus("Wrong network (chain " + parseInt(chainId, 16) + "). Switch to BNB Chain (56) in your wallet.");
+  }
+  $("account").textContent = short(account);
+  $("walletBox").hidden = true;
+  $("accountBox").hidden = false;
+  $("contractAddr").textContent = CONTRACT_ADDRESS || "not deployed yet";
+  if (!CONTRACT_ADDRESS) {
+    $("leaderboard").innerHTML = '<tr><td colspan="3">Contract not deployed yet.</td></tr>';
+    setStatus("Contract address is not set yet — check back after deployment.");
+    return;
+  }
+  await refresh();
+}
+
+async function onCheckIn() {
+  if (!account || !CONTRACT_ADDRESS) return;
+  const btn = $("checkinBtn");
+  // First click: estimate gas and show it. Nothing is sent yet.
+  if (gasEstimate === null) {
+    btn.disabled = true;
+    $("gas").textContent = "Estimating gas…";
+    try {
+      const gas = await rpc("eth_estimateGas", [{ from: account, to: CONTRACT_ADDRESS, data: SEL.checkIn }]);
+      const gasPrice = await rpc("eth_gasPrice");
+      gasEstimate = gas;
+      const costWei = BigInt(gas) * BigInt(gasPrice);
+      const costNative = (Number(costWei) / 1e18).toFixed(6);
+      $("gas").textContent = "Estimated gas: " + parseInt(gas, 16).toLocaleString() + " units (~" + costNative + " native at current gas price). Click again to send — your wallet will ask you to confirm.";
+      btn.textContent = "Confirm — send check-in";
+      btn.disabled = false;
+    } catch (e) {
+      $("gas").textContent = "Gas estimate failed: " + (e && e.message ? e.message : e);
+      btn.disabled = false;
+    }
+    return;
+  }
+  // Second click: send the transaction. The wallet shows it for confirmation.
+  btn.disabled = true;
+  $("gas").textContent = "Waiting for wallet confirmation…";
+  try {
+    const txHash = await rpc("eth_sendTransaction", [{ from: account, to: CONTRACT_ADDRESS, data: SEL.checkIn, gas: gasEstimate }]);
+    $("gas").textContent = "Transaction sent: " + txHash + " — waiting for confirmation…";
+    // Poll for the receipt, then refresh.
+    for (let i = 0; i < 60; i++) {
+      const receipt = await rpc("eth_getTransactionReceipt", [txHash]);
+      if (receipt) {
+        $("gas").textContent = receipt.status === "0x1"
+          ? "Checked in! Transaction confirmed: " + txHash
+          : "Transaction failed on-chain: " + txHash;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    await refresh();
+  } catch (e) {
+    $("gas").textContent = "Transaction not sent: " + (e && e.message ? e.message : e);
+    btn.disabled = false;
+  }
+}
+
+$("connectBtn").addEventListener("click", connect);
+$("checkinBtn").addEventListener("click", onCheckIn);
+$("refreshBtn").addEventListener("click", refresh);
+if (!window.ethereum) {
+  setStatus("No injected wallet found. Open this page in a browser with MetaMask or Binance Wallet.");
+}
+</script>
+</body>
+</html>
