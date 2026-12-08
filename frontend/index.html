@@ -56,7 +56,7 @@
   </table>
 </div>
 
-<p style="color:#777; font-size: 0.85rem">Network: BNB Chain (chain ID 56). Contract: <code id="contractAddr">not deployed yet</code></p>
+<p style="color:#777; font-size: 0.85rem">Network: BNB Chain (chain ID 56). Contract: <code id="contractAddr">0xd66212454040CD9223E9C4079A40bfe30A531601</code></p>
 
 <script>
 "use strict";
@@ -122,6 +122,30 @@ function decodeTopStreaks(hex) {
   for (let i = 0; i < nStreaks; i++) streaks.push(word(offStreaks + 1 + i).toString());
   return { users, streaks };
 }
+
+// Public leaderboard load (no wallet needed): read topStreaks via a public
+// BNB Chain RPC so the board never hangs on "Loading…" for visitors
+// without an injected wallet. After connect, refresh() re-renders it.
+const PUBLIC_RPC = "https://bsc-dataseed.binance.org";
+async function loadLeaderboardPublic() {
+  try {
+    const res = await fetch(PUBLIC_RPC, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{ to: CONTRACT_ADDRESS, data: SEL.topStreaks + padUint(10) }, "latest"] }),
+    });
+    const json = await res.json();
+    if (!json.result) return;
+    const lb = decodeTopStreaks(json.result);
+    $("leaderboard").innerHTML = lb.users.length === 0
+      ? '<tr><td colspan="3">No check-ins yet.</td></tr>'
+      : lb.users.map((u, i) =>
+          `<tr><td>${i + 1}</td><td class="addr">${short(u)}</td><td class="num">${lb.streaks[i]}</td></tr>`).join("");
+  } catch (e) {
+    // Leave the "Loading…" row; refresh() after connect will retry.
+  }
+}
+loadLeaderboardPublic();
 
 async function refresh() {
   if (!account || !CONTRACT_ADDRESS) return;
